@@ -9,6 +9,7 @@ import { StatsRepository } from '../db/repositories/stats-repository';
 import { ParcelSyncRepository } from '../db/repositories/parcel-sync-repository';
 import { createWebhookDispatcherFromEnv } from '../webhooks/dispatcher';
 import { ParcelSyncService } from '../services/parcel-sync-service';
+import { trmnlPostingEnabled, trmnlWebhookUrl } from '../services/trmnl-poster';
 import {
   clearSessionCookie,
   createSessionToken,
@@ -53,6 +54,7 @@ export function createServer(): express.Express {
       pendingParcelSyncs: new ParcelSyncRepository(getDb()).countPending(),
       failedParcelSyncs: new ParcelSyncRepository(getDb()).countFailed(),
       webhookEnabled: webhookDispatcher.enabled,
+      board: getBoardHealth(),
     });
   });
 
@@ -308,6 +310,48 @@ export function createServer(): express.Express {
   });
 
   return app;
+}
+
+function getBoardHealth(): {
+  configured: boolean;
+  postingEnabled: boolean;
+  pending: number | null;
+  blocked: number | null;
+  lastAcceptedAt: string | null;
+  lastAcceptedAgeHours: number | null;
+  error?: string;
+} {
+  const configured = Boolean(trmnlWebhookUrl());
+  const postingEnabled = trmnlPostingEnabled();
+
+  try {
+    const db = getDb();
+    const pending = (
+      db.prepare("SELECT COUNT(*) AS count FROM status_events WHERE delivery_state='pending'").get() as { count: number }
+    ).count;
+    const blocked = (
+      db.prepare("SELECT COUNT(*) AS count FROM status_events WHERE delivery_state IN ('blocked','uncertain')").get() as { count: number }
+    ).count;
+    const lastAcceptedAt = (
+      db.prepare('SELECT MAX(accepted_at) AS at FROM status_events WHERE accepted_at IS NOT NULL').get() as { at: string | null }
+    ).at;
+    const lastAcceptedAgeHours = lastAcceptedAt
+      ? Math.floor((Date.now() - Date.parse(lastAcceptedAt)) / 3_600_000)
+      : null;
+
+    return { configured, postingEnabled, pending, blocked, lastAcceptedAt, lastAcceptedAgeHours };
+  } catch {
+    // An older database without the queue tables must not take down /health.
+    return {
+      configured,
+      postingEnabled,
+      pending: null,
+      blocked: null,
+      lastAcceptedAt: null,
+      lastAcceptedAgeHours: null,
+      error: 'status_events_unavailable',
+    };
+  }
 }
 
 function requireDashboardAuth(req: express.Request, res: express.Response, next: express.NextFunction): void {

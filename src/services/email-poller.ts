@@ -6,6 +6,7 @@ import { StatsRepository } from '../db/repositories/stats-repository';
 import { getDb, initDb } from '../db/connection';
 import { createWebhookDispatcherFromEnv, WebhookDispatcher } from '../webhooks/dispatcher';
 import { ParcelSyncService } from './parcel-sync-service';
+import { StatusEventService } from './status-event-service';
 
 export interface FolderConfig {
   name: string;
@@ -32,6 +33,7 @@ export class EmailPoller {
   private reviewRepo: ReviewRepository;
   private statsRepo: StatsRepository;
   private webhookDispatcher: WebhookDispatcher;
+  private statusEvents: StatusEventService;
 
   constructor(private config: PollerConfig) {
     this.imapClient = new ImapClient(config.imap);
@@ -43,6 +45,7 @@ export class EmailPoller {
     this.reviewRepo = new ReviewRepository(db);
     this.statsRepo = new StatsRepository(db);
     this.parcelSyncService = new ParcelSyncService(db, config.parcelApiKey);
+    this.statusEvents = new StatusEventService(this.packageRepo);
   }
 
   async poll(): Promise<number> {
@@ -53,6 +56,11 @@ export class EmailPoller {
 
     try {
       await this.retryParcelSyncs();
+      // Drain the delivery-board queue even when the mailbox is unreachable.
+      const backlogPosted = await this.statusEvents.postPendingEvents();
+      if (backlogPosted > 0) {
+        console.log(`Posted ${backlogPosted} queued delivery events to the board`);
+      }
 
       // Connect to IMAP
       await this.imapClient.connect();
@@ -69,6 +77,16 @@ export class EmailPoller {
       }
 
       console.log(`Poll complete. Processed ${totalProcessed} new packages total.`);
+
+      // One board post per poll, after both folders have stored their events.
+      const postErrors: string[] = [];
+      const posted = await this.statusEvents.postPendingEvents(postErrors);
+      if (posted > 0 || postErrors.length > 0) {
+        console.log(
+          `Board: ${posted} event(s) posted` +
+          (postErrors.length ? `, errors: ${postErrors.join('; ')}` : '')
+        );
+      }
       return totalProcessed;
     } finally {
       // Always disconnect
@@ -111,6 +129,10 @@ export class EmailPoller {
 
     // Track total emails read
     this.statsRepo.incrementEmailsRead(emails.length);
+
+    // Delivery events for every shipping email in this window, including
+    // status updates for packages that already exist. Idempotent by Message-ID.
+    const statusResult = await this.statusEvents.processEmails(emails);
 
     let processedCount = 0;
     let hadProcessingErrors = false;
@@ -229,6 +251,14 @@ export class EmailPoller {
       this.updateImapCursor(folder.name, mailbox.uidValidity, mailbox.maxUid);
       this.updateLastPollTime(folder.name);
     }
+
+    // Stored here, posted once at the end of poll() so a new package's
+    // retailer and title are available when the row label is resolved.
+    console.log(
+      `Delivery events: ${statusResult.stored} stored` +
+      (statusResult.duplicates ? `, ${statusResult.duplicates} already seen` : '') +
+      ', queued for the board'
+    );
 
     console.log(`Folder ${folder.name} complete. Processed ${processedCount} new packages.`);
     return processedCount;

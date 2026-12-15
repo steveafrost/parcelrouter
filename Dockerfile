@@ -21,6 +21,10 @@ RUN npm run build
 # Production stage
 FROM node:25-alpine
 
+# The commit this image was built from. docker compose passes SOURCE_REVISION.
+ARG SOURCE_REVISION=development
+LABEL org.opencontainers.image.revision=$SOURCE_REVISION
+
 # Install build dependencies for better-sqlite3 runtime
 RUN apk add --no-cache python3 make g++
 

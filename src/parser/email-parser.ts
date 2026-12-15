@@ -157,7 +157,6 @@ function generatePackageTitle(email: ParsedEmail, context: TitleContext): string
 
   return 'Package delivery';
 }
-
 function shouldPrefixSubject(subject: string, senderTitle: string, carrier: string): boolean {
   const normalizedSubject = subject.toLowerCase();
   const normalizedSender = senderTitle.toLowerCase();
@@ -182,7 +181,7 @@ function cleanSubjectForTitle(subject: string, trackingNumber: string): string |
     .replace(/^(re|fwd?):\s*/gi, '')
     .replace(new RegExp(escapeRegExp(trackingNumber), 'gi'), '')
     .replace(/#?\d{3}-\d{7}-\d{7}/g, '')
-    .replace(/\((?:\s|#|order|number|\d|-)*\)/gi, '')
+    .replace(/\((?:#|order|number|\d|-)*\)/gi, '')
     .replace(/\btracking\s*(?:number|#|no\.?)?\s*:?\s*$/i, '')
     .replace(/\s+/g, ' ')
     .replace(/\s+([:,.!?])/g, '$1')
@@ -193,7 +192,37 @@ function cleanSubjectForTitle(subject: string, trackingNumber: string): string |
     return null;
   }
 
+  // Some senders put a domain where the subject belongs ("Oe.target.com").
+  // A brand is a better title than a malformed hostname.
+  const domainTitle = titleFromDomainLikeText(cleaned);
+  if (domainTitle) {
+    return domainTitle;
+  }
+
+  if (isJunkTitle(cleaned)) {
+    return null;
+  }
+
   return cleaned;
+}
+
+// True for subjects that are email headers, addresses, boilerplate or blobs
+// rather than a product or order description. These leaked into the live
+// database as package titles such as "MIME-Version: 1.0".
+function isJunkTitle(title: string): boolean {
+  return (
+    /^(mime-version|content-type|content-transfer-encoding|content-disposition)\b/i.test(title) ||
+    /^(delivers? to|ship to|shipping to|sold by|return to|view related|download to|your summary|item #|order #)\b/i.test(title) ||
+    /^[a-z0-9+/=]{30,}$/i.test(title) ||
+    /^[\d\s.,:;#-]+$/.test(title)
+  );
+}
+
+// "target.com" and "Oe.target.com" both become the brand behind the domain.
+function titleFromDomainLikeText(text: string): string | null {
+  const match = text.match(/^(?:[a-z]{1,3}\.)?((?:[a-z0-9-]+\.)+(?:com|co\.uk|ca|net|org|shop|store|co))$/i);
+  if (!match) return null;
+  return titleFromDomain(match[1]);
 }
 
 function extractSenderName(email: ParsedEmail): string | null {
@@ -249,6 +278,10 @@ function titleFromDomain(domain: string): string {
     saviorequipment: 'Savior Equipment',
     shipstation: 'ShipStation',
     steadyrack: 'Steadyrack',
+    ups: 'UPS',
+    usps: 'USPS',
+    fedex: 'FedEx',
+    dhl: 'DHL',
   };
 
   if (domainBrandMap[secondLevel]) {

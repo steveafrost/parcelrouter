@@ -8,10 +8,12 @@ describe('API Server', () => {
   const originalWebhookUrl = process.env.WEBHOOK_URL;
   const originalAuthToken = process.env.PARCEL_TRACKER_AUTH_TOKEN;
   const originalParcelApiKey = process.env.PARCEL_API_KEY;
+  const originalTrmnlUuid = process.env.TRMNL_WEBHOOK_UUID;
 
   beforeEach(() => {
     delete process.env.WEBHOOK_URL;
     delete process.env.PARCEL_API_KEY;
+    delete process.env.TRMNL_WEBHOOK_UUID;
     process.env.PARCEL_TRACKER_AUTH_TOKEN = 'test-token';
     initDb(':memory:');
     app = createServer();
@@ -34,6 +36,11 @@ describe('API Server', () => {
     } else {
       delete process.env.PARCEL_API_KEY;
     }
+    if (originalTrmnlUuid) {
+      process.env.TRMNL_WEBHOOK_UUID = originalTrmnlUuid;
+    } else {
+      delete process.env.TRMNL_WEBHOOK_UUID;
+    }
   });
 
   test('GET /health returns ok', async () => {
@@ -43,6 +50,32 @@ describe('API Server', () => {
 
     expect(response.body.status).toBe('ok');
     expect(response.body.timestamp).toBeDefined();
+  });
+
+  test('GET /health reports the delivery board queue and configuration', async () => {
+    getDb().prepare(
+      `INSERT INTO status_events
+        (email_message_id, status, phrase, source, delivery_state, accepted_at)
+       VALUES ('<accepted@example.com>', 'shipped', 'shipped', 'regex', 'accepted', ?)`
+    ).run(new Date(Date.now() - 3_600_000).toISOString());
+    getDb().prepare(
+      `INSERT INTO status_events
+        (email_message_id, status, phrase, source, delivery_state)
+       VALUES ('<pending@example.com>', 'delivered', 'delivered', 'regex', 'pending')`
+    ).run();
+
+    const response = await request(app)
+      .get('/health')
+      .expect(200);
+
+    expect(response.body.board).toMatchObject({
+      configured: false,
+      postingEnabled: true,
+      pending: 1,
+      blocked: 0,
+    });
+    expect(response.body.board.lastAcceptedAt).toBeDefined();
+    expect(response.body.board.lastAcceptedAgeHours).toBeGreaterThanOrEqual(0);
   });
 
   test('GET /packages returns array', async () => {

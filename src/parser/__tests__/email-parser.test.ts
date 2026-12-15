@@ -96,6 +96,32 @@ describe('Email Parser', () => {
       expect(result?.productName).toBe('Black & White Roasters: Tracking update');
     });
 
+    test('rejects an email header as a package title', () => {
+      const email: ParsedEmail = {
+        messageId: '<header@example.com>',
+        from: 'tracking@ups.com',
+        subject: 'MIME-Version: 1.0',
+        body: 'Tracking Number: 1Z999AA10123456784',
+        date: new Date(),
+      };
+
+      const result = parseEmail(email);
+      expect(result?.productName).toBe('UPS');
+    });
+
+    test('turns a domain-shaped subject into the brand', () => {
+      const email: ParsedEmail = {
+        messageId: '<domain@example.com>',
+        from: 'alerts@fedex.com',
+        subject: 'Oe.target.com',
+        body: 'Tracking number 518120992083',
+        date: new Date(),
+      };
+
+      const result = parseEmail(email);
+      expect(result?.productName).toBe('Target');
+    });
+
     test('returns null when no tracking found', () => {
       const email: ParsedEmail = {
         messageId: '<test@test.com>',

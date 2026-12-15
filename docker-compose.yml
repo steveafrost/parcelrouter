@@ -2,7 +2,10 @@ version: '3.8'
 
 services:
   parcelrouter:
-    build: .
+    build:
+      context: .
+      args:
+        SOURCE_REVISION: ${SOURCE_REVISION:-development}
     container_name: parcelrouter
     restart: unless-stopped
     ports:
@@ -19,6 +22,8 @@ services:
       - WEBHOOK_URL=${WEBHOOK_URL}
       - WEBHOOK_SECRET=${WEBHOOK_SECRET}
       - WEBHOOK_TIMEOUT_MS=${WEBHOOK_TIMEOUT_MS:-5000}
+      - TRMNL_WEBHOOK_UUID=${TRMNL_WEBHOOK_UUID:-}
+      - TRMNL_POSTING_ENABLED=${TRMNL_POSTING_ENABLED:-true}
       - POLL_INTERVAL=${POLL_INTERVAL:-3600}
       - PARCEL_TRACKER_AUTH_TOKEN=${PARCEL_TRACKER_AUTH_TOKEN}
       - PARCEL_TRACKER_SESSION_TTL_SECONDS=${PARCEL_TRACKER_SESSION_TTL_SECONDS:-604800}
