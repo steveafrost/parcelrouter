@@ -1,5 +1,6 @@
 import { ImapFlow } from 'imapflow';
 import { ParsedEmail } from '../parser/email-parser';
+import { extractReadableBody } from '../parser/email-body';
 
 export interface ImapConfig {
   host: string;
@@ -91,7 +92,7 @@ export class ImapClient {
         from: fromAddress?.address || '',
         fromName: fromAddress?.name || undefined,
         subject: message.envelope?.subject || '',
-        body: message.source?.toString('utf8') || '',
+        body: extractReadableBody(message.source?.toString('utf8') || ''),
         date: envelopeDate(message.envelope?.date),
       });
     }

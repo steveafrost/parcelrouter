@@ -1,4 +1,5 @@
 import { extractTrackingNumberWithConfidence, detectCarrierFromSender, ConfidenceLevel } from './tracking-patterns';
+import { normalizeEmailBody } from './email-body';
 
 export interface ParsedEmail {
   uid?: number;
@@ -57,7 +58,7 @@ export function parseEmail(email: ParsedEmail): TrackingInfo | null {
   }
 
   // Try to extract tracking number from subject and body
-  const searchText = `${email.subject} ${email.body}`;
+  const searchText = `${email.subject} ${normalizeEmailBody(email.body)}`;
   const trackingResult = extractTrackingNumberWithConfidence(searchText);
   
   if (!trackingResult) {

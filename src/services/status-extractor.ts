@@ -1,4 +1,5 @@
 import { detectCarrier, extractTrackingNumberWithConfidence } from '../parser/tracking-patterns';
+import { normalizeEmailBody } from '../parser/email-body';
 
 // Extracts delivery-status signals from a shipping email. Pure and testable:
 // status phrasing comes from ordered regex rules, the merchant from the start
@@ -66,14 +67,20 @@ const PHRASE_RULES: Array<{ re: RegExp; status: NormalizedStatus }> = [
 // package shipments. Their presence polluted the board with rows such as
 // "Security alert for …" or "Pingcord mentioned you".
 const NON_SHIPPING_SENDER_RE =
-  /(notifications?\.google\.com|@pingcord|@discord(app)?\.com|@facebook(?:mail)?\.com|@instagram\.com|@x\.com|@twitter\.com|@zoom\.us|@linkedin\.com|notify@|no-?reply@pingcord)/i;
+  /(notifications?\.google\.com|@pingcord|@discord(app)?\.com|@facebook(?:mail)?\.com|@instagram\.com|@x\.com|@twitter\.com|@zoom\.us|@linkedin\.com|notify@|no-?reply@pingcord|healthchecks\.io)/i;
 const NON_SHIPPING_SUBJECT_RE =
   /(security alert|terms of service|privacy policy|sign-?in|login|verify your|was mentioned|mentioned you|sent you a message|password|receipt for your subscription|invoice for|your bill|delivery preferences|notification settings)/i;
 
 export function normalizePhraseToStatus(text: string): NormalizedStatus {
   // Strip negated shipped phrasing first: "has not yet shipped" contains
-  // "shipped", which the positive rule would otherwise claim.
-  const scrubbed = text.replace(/\b(not (?:yet )?|never )shipped\b/gi, ' pending');
+  // "shipped", which the positive rule would otherwise claim. Also remove
+  // multi-step progress nav strips found in retail HTML ("Ordered Shipped Out
+  // for delivery Delivered") and email-service footers ("Delivered by
+  // Zendesk"); neither is the parcel's current status.
+  const scrubbed = text
+    .replace(/\bordered\s+shipped\s+out for delivery\s+delivered(?:\s+arriving\s+[^.!?\n]{0,40})?/gi, ' ')
+    .replace(/\b(?:delivered|powered|sent) by (?:zendesk|mailchimp|sendgrid|hubspot|salesforce|intercom)\b/gi, ' ')
+    .replace(/\b(not (?:yet )?|never )shipped\b/gi, ' pending');
   for (const rule of PHRASE_RULES) {
     if (rule.re.test(scrubbed)) {
       return rule.status;
@@ -132,9 +139,79 @@ export function extractCarrierFromText(text: string): string | null {
   return match ? match[1] : null;
 }
 
-export function extractStatus(email: { subject: string; body: string; from: string }): StatusExtract {
+// Words that evidence a parcel shipment when there is no tracking number.
+// Bare status verbs ("delivered", "shipped") are deliberately absent: they are
+// what the phrase rules already matched, including boilerplate such as
+// "Delivered by Zendesk" or a progress nav strip.
+function hasShippingContext(subject: string, body: string): boolean {
+  const text = `${subject}\n${body}`;
+  return /\b(packages?|parcels?|shipments?|shipping|tracking|carrier|courier|deliver(?:y|ies)|postage|label created|out for delivery|arriving|orders?|usps|ups|fedex|dhl|ontrac|lasership|royal mail|canada post|mail(?:ed)?)\b/i.test(text);
+}
+
+const SENDER_BRAND_MAP: Record<string, string> = {
+  'amazon.com': 'Amazon',
+  'amazon.co.uk': 'Amazon UK',
+  'amazon.ca': 'Amazon Canada',
+  'apple.com': 'Apple',
+  'bestbuy.com': 'Best Buy',
+  'chewy.com': 'Chewy',
+  'costco.com': 'Costco',
+  'ebay.com': 'eBay',
+  'etsy.com': 'Etsy',
+  'homedepot.com': 'Home Depot',
+  'target.com': 'Target',
+  'walmart.com': 'Walmart',
+};
+
+function senderDomain(from: string): string | null {
+  const match = from.match(/@([^>\s]+)/);
+  if (match) return match[1].toLowerCase().replace(/[),.;]+$/g, '');
+  const bare = from.trim().toLowerCase();
+  return /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(bare) ? bare : null;
+}
+
+/**
+ * Retailer name from the envelope when the subject has none. This is only
+ * used when a notice carries no tracking number, so an existing package's
+ * stored retailer still wins (see StatusEventService.resolveMerchant).
+ */
+export function extractMerchantFromSender(from: string, fromName?: string): string | null {
+  const domain = senderDomain(from);
+  if (domain) {
+    const mainDomain = domain.split('.').slice(-2).join('.');
+    if (SENDER_BRAND_MAP[mainDomain]) return SENDER_BRAND_MAP[mainDomain];
+  }
+
+  let candidate = (fromName || '')
+    .trim()
+    .replace(/^["']+|["']+$/g, '')
+    .replace(/\.(?:com|net|org|co\.uk|ca)$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!candidate && domain) {
+    const labels = domain.split('.').filter(Boolean);
+    const main = labels.length >= 2 ? labels[labels.length - 2] : labels[0] || '';
+    if (['mail', 'email', 'notifications', 'notify', 'no-reply', 'noreply', 'support', 'shipment', 'shipments'].includes(main)) {
+      return null;
+    }
+    candidate = main
+      .replace(/[-_]+/g, ' ')
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/\b\w/g, char => char.toUpperCase());
+  }
+
+  if (!candidate || candidate.length < 2 || candidate.length > 40) return null;
+  if (GENERIC_MERCHANT_RE.test(candidate) || SENTENCE_MERCHANT_RE.test(candidate)) return null;
+  if (CARRIER_ONLY_RE.test(candidate)) return null;
+  if (/\b(support|customer service|notifications?|updates?|orders?|team|mailer|billing|healthchecks?)\b/i.test(candidate)) return null;
+  if (/[!?]/.test(candidate) || normalizePhraseToStatus(candidate) !== 'unknown') return null;
+  return candidate;
+}
+
+export function extractStatus(email: { subject: string; body: string; from: string; fromName?: string }): StatusExtract {
   const subject = email.subject || '';
-  const body = email.body || '';
+  const body = normalizeEmailBody(email.body || '');
   const from = email.from || '';
   const searchText = `${subject} ${body}`;
 
@@ -148,7 +225,16 @@ export function extractStatus(email: { subject: string; body: string; from: stri
   const detectedCarrier = trackingNumber ? detectCarrier(trackingNumber) : 'Unknown';
   const carrier = detectedCarrier !== 'Unknown' ? detectedCarrier : extractCarrierFromText(searchText);
 
-  const phrase = normalizePhraseToStatus(searchText);
+  // The subject names the current state. Body copy often contains all
+  // progress steps ("Ordered Shipped Out for delivery Delivered") and would
+  // otherwise put a new order confirmation under "Out for delivery".
+  const subjectPhrase = normalizePhraseToStatus(subject);
+  const bodyPhrase = normalizePhraseToStatus(body);
+  let phrase = subjectPhrase !== 'unknown' ? subjectPhrase : bodyPhrase;
+
+  if (!trackingNumber && phrase !== 'unknown' && !hasShippingContext(subject, body)) {
+    phrase = 'unknown';
+  }
 
   if (
     SEATGEEK_SENDER_RE.test(from.trim()) &&
@@ -167,10 +253,13 @@ export function extractStatus(email: { subject: string; body: string; from: stri
     return { trackingNumber: null, carrier: null, merchant: null, phrase };
   }
 
+  const merchant = extractMerchantFromSubject(subject)
+    ?? (trackingNumber ? null : extractMerchantFromSender(from, email.fromName));
+
   return {
     trackingNumber,
     carrier,
-    merchant: extractMerchantFromSubject(subject),
+    merchant,
     phrase,
   };
 }
