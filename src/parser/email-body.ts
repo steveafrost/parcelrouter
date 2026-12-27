@@ -6,13 +6,25 @@ import { TextDecoder } from 'util';
 // DKIM t= Unix timestamp became a "DHL tracking number". Decode the MIME body
 // into readable text before any parser sees it.
 
+const MIME_HEADER_LINE_RE =
+  /^(?:Return-path|Received|Delivered-To|DKIM-Signature|From|To|Date|Subject|Message-ID|MIME-Version|Content-Type):/i;
+
+function looksLikeHeaderBlock(text: string): boolean {
+  const lines = text.split(/\r?\n/).filter(line => line.length > 0);
+  return (
+    lines.length > 0 &&
+    MIME_HEADER_LINE_RE.test(lines[0]) &&
+    lines.every(line => /^[ \t]/.test(line) || MIME_HEADER_LINE_RE.test(line))
+  );
+}
+
 export function isRawMimeSource(text: string): boolean {
   if (!text) return false;
   const firstLine = text.slice(0, 600);
-  if (!/^(?:Return-path|Received|Delivered-To|DKIM-Signature|From|To|Date|Subject|Message-ID|MIME-Version|Content-Type):/i.test(firstLine)) {
+  if (!MIME_HEADER_LINE_RE.test(firstLine)) {
     return false;
   }
-  return /\r?\n\r?\n/.test(text);
+  return /\r?\n\r?\n/.test(text) || looksLikeHeaderBlock(text);
 }
 
 export function htmlToText(html: string): string {
@@ -68,7 +80,12 @@ export function htmlToText(html: string): string {
 
 function splitHeaderBody(text: string): { headers: Record<string, string>; body: string } {
   const match = /\r?\n\r?\n/.exec(text);
-  if (!match) return { headers: {}, body: text };
+  if (!match) {
+    // A truncated message can arrive with headers but no blank separator.
+    // Treat that header block as headers, not as message body text.
+    if (looksLikeHeaderBlock(text)) return { headers: parseHeaders(text), body: '' };
+    return { headers: {}, body: text };
+  }
   const headerBlock = text.slice(0, match.index);
   const body = text.slice(match.index + match[0].length);
   return { headers: parseHeaders(headerBlock), body };

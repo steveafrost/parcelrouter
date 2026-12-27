@@ -154,6 +154,30 @@ describe('status ingestion from real-world mail shapes', () => {
     expect(result.phrase).toBe('unknown');
   });
 
+  test('truncated header-only mail does not turn bounce ids or DKIM timestamps into tracking', () => {
+    const raw = `Return-path: <202612261715309d46eff5d1c542cd973445875a90p0na@bounces.amazon.com>
+DKIM-Signature: a=rsa-sha256; t=1798327473; b=abc
+From: "Amazon.com" <shipment-tracking@amazon.com>
+Subject: Shipped 1 item: Household Supplies
+Date: Sat, 26 Dec 2026 17:15:31 +0000
+Message-ID: <0001-truncated@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8`;
+
+    expect(extractStatus({
+      from: 'shipment-tracking@amazon.com',
+      subject: 'Shipped 1 item: Household Supplies',
+      body: raw,
+    })).toEqual({ trackingNumber: null, carrier: null, merchant: null, phrase: 'unknown' });
+    expect(parseEmail({
+      messageId: '<0001-truncated@example.com>',
+      from: 'shipment-tracking@amazon.com',
+      subject: 'Shipped 1 item: Household Supplies',
+      body: raw,
+      date: new Date('2026-12-26T17:15:31Z'),
+    })).toBeNull();
+  });
+
   test('real physical delivery and USPS tracking are preserved', () => {
     const result = extractStatus({
       from: 'support@casamera.com',

@@ -50,4 +50,16 @@ ${html}`;
     expect(normalizeEmailBody('Track your package 94001118995600012345.')).toBe('Track your package 94001118995600012345.');
     expect(isRawMimeSource('Track your package')).toBe(false);
   });
+
+  test('treats a header-only malformed message as headers, not readable body', () => {
+    const raw = `Return-path: <202612261715309d46eff5d1c542cd973445875a90p0na@bounces.amazon.com>
+DKIM-Signature: a=rsa-sha256; t=1798327473; b=abc
+From: "Shop" <shipment-tracking@example.com>
+Subject: Shipped 1 item: Household Supplies
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8`;
+    expect(isRawMimeSource(raw)).toBe(true);
+    expect(extractReadableBody(raw)).toBe('');
+    expect(normalizeEmailBody(raw)).toBe('');
+  });
 });
