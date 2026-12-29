@@ -37,6 +37,7 @@ interface StatusEventRow {
   posted_to_trmnl: number;
   email_date: string | null;
   carrier: string | null;
+  expected_delivery: string | null;
   attempts: number;
 }
 
@@ -47,6 +48,7 @@ interface DecidedEvent {
   merchant: string | null;
   productName: string | null;
   status: NormalizedStatus;
+  expectedDelivery: string | null;
   source: 'regex';
   confidence: string;
   emailDate: Date;
@@ -141,6 +143,7 @@ export class StatusEventService {
         merchant: extract.merchant,
         productName: null,
         status,
+        expectedDelivery: extract.expectedDelivery ?? null,
         source: 'regex',
         confidence: status === 'unknown' ? 'low' : 'medium',
         emailDate: email.date,
@@ -149,8 +152,8 @@ export class StatusEventService {
 
     const insert = this.db.prepare(`
       INSERT OR IGNORE INTO status_events
-        (email_message_id, tracking_number, status, phrase, merchant, product_name, source, confidence, email_date, carrier)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (email_message_id, tracking_number, status, phrase, merchant, product_name, source, confidence, email_date, carrier, expected_delivery)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const decision of decisions) {
@@ -165,6 +168,7 @@ export class StatusEventService {
         decision.confidence,
         decision.emailDate.toISOString(),
         decision.carrier,
+        decision.expectedDelivery,
       );
       if (info.changes > 0) result.stored++;
     }
@@ -207,6 +211,7 @@ export class StatusEventService {
             phrase: row.phrase || STATUS_PHRASES[(row.status as NormalizedStatus) ?? 'unknown'] || 'update',
             carrier: this.resolveCarrier(row).slice(0, 80),
             tracking: (row.tracking_number ?? '').slice(0, 120),
+            ...(row.expected_delivery ? { expected: row.expected_delivery } : {}),
             at: Math.floor(
               (row.email_date ? Date.parse(row.email_date) || this.now() : this.now()) / 1000
             ),

@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS status_events (
   email_date DATETIME,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   carrier TEXT,
+  expected_delivery TEXT,
   delivery_state TEXT NOT NULL DEFAULT 'pending',
   attempts INTEGER NOT NULL DEFAULT 0,
   next_attempt_at INTEGER NOT NULL DEFAULT 0,

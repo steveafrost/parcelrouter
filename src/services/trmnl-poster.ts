@@ -10,6 +10,9 @@ export interface TrmnlEvent {
   phrase: string;
   carrier: string;
   tracking: string;
+  /** ISO calendar date (YYYY-MM-DD) when the sender states an expected
+   *  arrival; separate from the current status phrase. */
+  expected?: string;
   /** Epoch seconds when this event was sent. Lets the plugin age a row out
    *  without waiting for 20 newer events to evict it from the stream. */
   at: number;

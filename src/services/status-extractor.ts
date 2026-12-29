@@ -14,6 +14,9 @@ export interface StatusExtract {
   carrier: string | null;
   merchant: string | null;
   phrase: NormalizedStatus;
+  /** ISO calendar date when the email states an expected arrival, separate
+   *  from the current status so an estimate is never read as a live event. */
+  expectedDelivery?: string;
 }
 
 export const NORMALIZED_STATUSES = [
@@ -43,6 +46,8 @@ const PHYSICAL_SHIPMENT_RE = /\b(packages?|parcels?|shipments?|shipping|shipped|
 const PHRASE_RULES: Array<{ re: RegExp; status: NormalizedStatus }> = [
   { re: /\bout for delivery\b/i, status: 'out_for_delivery' },
   { re: /\barriving today\b/i, status: 'out_for_delivery' },
+  // "Arriving soon" is a future estimate, not proof the parcel is on the van.
+  { re: /\barriving\s+soon\b/i, status: 'in_transit' },
   // Terminal exceptions run before the delivered rule so a lost or refused
   // parcel never falls through to delivered or in transit.
   { re: /\b(lost|missing) (in transit|package|parcel|shipment)\b/i, status: 'lost' },
@@ -67,9 +72,9 @@ const PHRASE_RULES: Array<{ re: RegExp; status: NormalizedStatus }> = [
 // package shipments. Their presence polluted the board with rows such as
 // "Security alert for …" or "Pingcord mentioned you".
 const NON_SHIPPING_SENDER_RE =
-  /(notifications?\.google\.com|@pingcord|@discord(app)?\.com|@facebook(?:mail)?\.com|@instagram\.com|@x\.com|@twitter\.com|@zoom\.us|@linkedin\.com|notify@|no-?reply@pingcord|healthchecks\.io)/i;
+  /(notifications?\.google\.com|@pingcord|@discord(app)?\.com|@facebook(?:mail)?\.com|@instagram\.com|@x\.com|@twitter\.com|@zoom\.us|@linkedin\.com|notify@|no-?reply@pingcord|healthchecks\.io|mailer-daemon@|mail-daemon@|postmaster@|mail-delivery@|maildelivery@)/i;
 const NON_SHIPPING_SUBJECT_RE =
-  /(security alert|terms of service|privacy policy|sign-?in|login|verify your|was mentioned|mentioned you|sent you a message|password|receipt for your subscription|invoice for|your bill|delivery preferences|notification settings)/i;
+  /(security alert|terms of service|privacy policy|sign-?in|login|verify your|was mentioned|mentioned you|sent you a message|password|receipt for your subscription|invoice for|your bill|delivery preferences|notification settings|undelivered mail|mail delivery (?:system|subsystem|failure|failure notice)|delivery status notification|returned mail|failure notice|message not delivered|undeliverable)/i;
 
 export function normalizePhraseToStatus(text: string): NormalizedStatus {
   // Strip negated shipped phrasing first: "has not yet shipped" contains
@@ -80,6 +85,7 @@ export function normalizePhraseToStatus(text: string): NormalizedStatus {
   const scrubbed = text
     .replace(/\bordered\s+shipped\s+out for delivery\s+delivered(?:\s+arriving\s+[^.!?\n]{0,40})?/gi, ' ')
     .replace(/\b(?:delivered|powered|sent) by (?:zendesk|mailchimp|sendgrid|hubspot|salesforce|intercom)\b/gi, ' ')
+    .replace(/\b(?:we(?:'|’)?ll|we will|they(?:'|’)?ll)\s+let you know when\s+(?:it(?:'|’)?s|it is|the (?:package|parcel|order|shipment) is)\s+out for delivery\b/gi, ' ')
     .replace(/\b(not (?:yet )?|never )shipped\b/gi, ' pending');
   for (const rule of PHRASE_RULES) {
     if (rule.re.test(scrubbed)) {
@@ -98,7 +104,7 @@ const GENERIC_MERCHANT_RE =
 // "Lowe's" or "Black & White Roasters", but not "Your order has shipped".
 const SENTENCE_MERCHANT_RE = /\b(your|you|we|our|this|that|has|have|is|was|are|were|will|would|can|could|please|thanks|thank)\b/i;
 
-const CARRIER_ONLY_RE = /^(ups|fedex|usps|dhl|ontrac|lasership|amazon logistics|royal mail|canada post)$/i;
+const CARRIER_ONLY_RE = /^(ups|fedex|usps|dhl|ontrac|lasership|amazon logistics|amazon shipping|royal mail|canada post)$/i;
 
 export function extractMerchantFromSubject(subject: string): string | null {
   const cleanedSubject = (subject || '')
@@ -109,29 +115,47 @@ export function extractMerchantFromSubject(subject: string): string | null {
   if (!cleanedSubject) return null;
 
   // The merchant is the text before the first colon, or the leading run when
-  // the subject has no colon. The leading run is only a candidate: it must
-  // survive the junk checks below.
+  // the subject has no colon. Some friendly subjects put a generic prefix
+  // there ("Good news: Your Grove order shipped!"), so also look for the
+  // brand in "Your <Brand> order" before giving up.
   const colon = cleanedSubject.indexOf(':');
-  const raw = colon > 0 ? cleanedSubject.slice(0, colon) : cleanedSubject.match(/^[^:\n,]{2,40}/)?.[0];
+  const leading = colon > 0 ? cleanedSubject.slice(0, colon) : cleanedSubject.match(/^[^:\n,]{2,40}/)?.[0];
+  const brandInPhrase = cleanedSubject.match(/\byour\s+([A-Z][A-Za-z0-9&'.-]*(?:\s+[A-Z][A-Za-z0-9&'.-]*){0,2})\s+order\b/i)?.[1];
 
-  if (!raw) return null;
+  for (const raw of [leading, brandInPhrase]) {
+    if (!raw) continue;
+    const merchant = raw
+      .replace(/^[\"'“”]+|[\"'“”]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .replace(/[.,;:!?-]+$/g, '')
+      .trim();
 
-  const merchant = raw
-    .replace(/^["'“”]+|["'“”]+$/g, '')
-    .replace(/\s+/g, ' ')
-    .replace(/[.,;:!?-]+$/g, '')
-    .trim();
+    if (merchant.length < 2 || merchant.length > 40) continue;
+    if (GENERIC_MERCHANT_RE.test(merchant)) continue;
+    if (SENTENCE_MERCHANT_RE.test(merchant)) continue;
+    if (/[!?]/.test(merchant)) continue;
+    if (CARRIER_ONLY_RE.test(merchant)) continue;
+    if (merchant.split(' ').length > 5) continue;
+    // A bare status word can arrive without a colon ("Shipped", "Delivered").
+    if (normalizePhraseToStatus(merchant) !== 'unknown') continue;
 
-  if (merchant.length < 2 || merchant.length > 40) return null;
-  if (GENERIC_MERCHANT_RE.test(merchant)) return null;
-  if (SENTENCE_MERCHANT_RE.test(merchant)) return null;
-  if (/[!?]/.test(merchant)) return null;
-  if (CARRIER_ONLY_RE.test(merchant)) return null;
-  if (merchant.split(' ').length > 5) return null;
-  // A bare status word can arrive without a colon ("Shipped", "Delivered").
-  if (normalizePhraseToStatus(merchant) !== 'unknown') return null;
+    return merchant;
+  }
+  return null;
+}
 
-  return merchant;
+// Private relay senders hide the merchant domain, and a tracked notice may
+// name the brand only in the body. Limit this to explicit brand phrases, not
+// arbitrary capitalized words, so carrier names cannot become merchants.
+const BODY_MERCHANT_PATTERNS: Array<{ re: RegExp; merchant: string }> = [
+  { re: /\bGrove Collaborative\b/i, merchant: 'Grove' },
+];
+
+export function extractMerchantFromBody(body: string): string | null {
+  for (const { re, merchant } of BODY_MERCHANT_PATTERNS) {
+    if (re.test(body)) return merchant;
+  }
+  return null;
 }
 
 export function extractCarrierFromText(text: string): string | null {
@@ -145,7 +169,65 @@ export function extractCarrierFromText(text: string): string | null {
 // "Delivered by Zendesk" or a progress nav strip.
 function hasShippingContext(subject: string, body: string): boolean {
   const text = `${subject}\n${body}`;
-  return /\b(packages?|parcels?|shipments?|shipping|tracking|carrier|courier|deliver(?:y|ies)|postage|label created|out for delivery|arriving|orders?|usps|ups|fedex|dhl|ontrac|lasership|royal mail|canada post|mail(?:ed)?)\b/i.test(text);
+  return /\b(packages?|parcels?|shipments?|shipping|tracking|carrier|courier|deliver(?:y|ies)|postage|label created|out for delivery|arriving|orders?|usps|ups|fedex|dhl|ontrac|lasership|royal mail|canada post|mailed|by mail|postal mail|mail carrier|in the mail)\b/i.test(text);
+}
+
+const MONTH_INDEX: Record<string, number> = {
+  jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+  jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+};
+const WEEKDAY_INDEX: Record<string, number> = {
+  sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6,
+};
+
+// Separate expected arrival from current status. The email date resolves a
+// missing year (and a stated weekday checks the year when one is present).
+// A date already well in the past is treated as next year, never as a stale
+// ETA. Returns an ISO calendar date (YYYY-MM-DD), not a timestamp.
+export function extractExpectedDelivery(
+  subject: string,
+  body: string,
+  referenceDate?: Date,
+): string | null {
+  const text = `${subject}\n${body}`;
+  const re = /\b(?:estimated\s+(?:delivery|arrival|arrive|shipping)|expected\s+(?:delivery|arrival)|delivery\s+(?:date|by)|arriving(?:\s+by)?|arrives(?:\s+by)?|get\s+it\s+by)\b(?:\s+date)?[^A-Za-z0-9]{0,35}(?:(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nes(?:day)?)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:ur(?:day)?)?),?\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const weekdayText = match[1]?.slice(0, 3).toLowerCase();
+    const month = MONTH_INDEX[match[2].slice(0, 3).toLowerCase()];
+    const day = Number(match[3]);
+    const explicitYear = match[4] ? Number(match[4]) : null;
+    if (month === undefined || !Number.isInteger(day) || day < 1 || day > 31) continue;
+
+    const valid = (year: number): Date | null => {
+      const date = new Date(Date.UTC(year, month, day));
+      if (date.getUTCMonth() !== month || date.getUTCDate() !== day) return null;
+      if (weekdayText && WEEKDAY_INDEX[weekdayText] !== undefined && date.getUTCDay() !== WEEKDAY_INDEX[weekdayText]) {
+        return null;
+      }
+      return date;
+    };
+
+    if (explicitYear !== null) {
+      const date = valid(explicitYear);
+      if (date) return date.toISOString().slice(0, 10);
+      continue;
+    }
+    if (!referenceDate || !Number.isFinite(referenceDate.getTime())) continue;
+
+    const todayUtc = Date.UTC(
+      referenceDate.getUTCFullYear(),
+      referenceDate.getUTCMonth(),
+      referenceDate.getUTCDate(),
+    );
+    for (let offset = 0; offset <= 2; offset += 1) {
+      const date = valid(referenceDate.getUTCFullYear() + offset);
+      if (date && date.getTime() >= todayUtc - 86_400_000) {
+        return date.toISOString().slice(0, 10);
+      }
+    }
+  }
+  return null;
 }
 
 const SENDER_BRAND_MAP: Record<string, string> = {
@@ -161,6 +243,13 @@ const SENDER_BRAND_MAP: Record<string, string> = {
   'homedepot.com': 'Home Depot',
   'target.com': 'Target',
   'walmart.com': 'Walmart',
+};
+
+// Private relay senders hide the merchant domain, so the display name is the
+// remaining brand evidence. Keep explicit aliases for names whose short form
+// differs from the envelope text.
+const SENDER_NAME_BRAND_MAP: Record<string, string> = {
+  'grove collaborative': 'Grove',
 };
 
 function senderDomain(from: string): string | null {
@@ -206,14 +295,17 @@ export function extractMerchantFromSender(from: string, fromName?: string): stri
   if (CARRIER_ONLY_RE.test(candidate)) return null;
   if (/\b(support|customer service|notifications?|updates?|orders?|team|mailer|billing|healthchecks?)\b/i.test(candidate)) return null;
   if (/[!?]/.test(candidate) || normalizePhraseToStatus(candidate) !== 'unknown') return null;
-  return candidate;
+  return SENDER_NAME_BRAND_MAP[candidate.toLowerCase()] ?? candidate;
 }
 
-export function extractStatus(email: { subject: string; body: string; from: string; fromName?: string }): StatusExtract {
+export function extractStatus(email: { subject: string; body: string; from: string; fromName?: string; date?: Date }): StatusExtract {
   const subject = email.subject || '';
   const body = normalizeEmailBody(email.body || '');
   const from = email.from || '';
   const searchText = `${subject} ${body}`;
+  const referenceDate = email.date instanceof Date && Number.isFinite(email.date.getTime())
+    ? email.date
+    : undefined;
 
   if (NON_SHIPPING_SUBJECT_RE.test(subject) || NON_SHIPPING_SENDER_RE.test(from)) {
     return { trackingNumber: null, carrier: null, merchant: null, phrase: 'unknown' };
@@ -253,13 +345,23 @@ export function extractStatus(email: { subject: string; body: string; from: stri
     return { trackingNumber: null, carrier: null, merchant: null, phrase };
   }
 
-  const merchant = extractMerchantFromSubject(subject)
-    ?? (trackingNumber ? null : extractMerchantFromSender(from, email.fromName));
+  let merchant = extractMerchantFromSubject(subject);
+  if (!merchant) {
+    // Keep sender branding as the trackingless fallback. Tracked mail uses
+    // explicit body brand phrases instead, so a sender display name cannot
+    // override a package's stored retailer or product identity.
+    merchant = trackingNumber
+      ? extractMerchantFromBody(body)
+      : extractMerchantFromSender(from, email.fromName) ?? extractMerchantFromBody(body);
+  }
 
-  return {
+  const expectedDelivery = extractExpectedDelivery(subject, body, referenceDate);
+  const result: StatusExtract = {
     trackingNumber,
     carrier,
     merchant,
     phrase,
   };
+  if (expectedDelivery) result.expectedDelivery = expectedDelivery;
+  return result;
 }

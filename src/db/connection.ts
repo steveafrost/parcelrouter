@@ -42,7 +42,16 @@ export function initDb(path: string = './data/tracker.db'): Database {
   const schemaPath = findSchemaFile();
   const schema = readFileSync(schemaPath, 'utf-8');
   db.exec(schema);
-  
+
+  // Existing deployed databases predate expected_delivery. The schema uses
+  // CREATE TABLE IF NOT EXISTS, so add the column in place once.
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(status_events)').all() as Array<{ name: string }>).map(c => c.name),
+  );
+  if (!columns.has('expected_delivery')) {
+    db.exec('ALTER TABLE status_events ADD COLUMN expected_delivery TEXT');
+  }
+
   return db;
 }
 
