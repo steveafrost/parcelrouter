@@ -76,6 +76,11 @@ const NON_SHIPPING_SENDER_RE =
 const NON_SHIPPING_SUBJECT_RE =
   /(security alert|terms of service|privacy policy|sign-?in|login|verify your|was mentioned|mentioned you|sent you a message|password|receipt for your subscription|invoice for|your bill|delivery preferences|notification settings|undelivered mail|mail delivery (?:system|subsystem|failure|failure notice)|delivery status notification|returned mail|failure notice|message not delivered|undeliverable)/i;
 
+// Uptime monitors use "UP | <check>" or "DOWN | <check>" subjects. A reference
+// number in the body can look like a DHL tracking number, so reject the alert
+// before any tracking or status rule sees it.
+const UPTIME_ALERT_SUBJECT_RE = /^\s*(?:UP|DOWN)\s*\|/i;
+
 export function normalizePhraseToStatus(text: string): NormalizedStatus {
   // Strip negated shipped phrasing first: "has not yet shipped" contains
   // "shipped", which the positive rule would otherwise claim. Also remove
@@ -102,7 +107,7 @@ const GENERIC_MERCHANT_RE =
 
 // Sentence markers that a brand name does not contain. A merchant may be
 // "Lowe's" or "Black & White Roasters", but not "Your order has shipped".
-const SENTENCE_MERCHANT_RE = /\b(your|you|we|our|this|that|has|have|is|was|are|were|will|would|can|could|please|thanks|thank)\b/i;
+const SENTENCE_MERCHANT_RE = /\b(your|you|we|our|this|that|has|have|is|was|are|were|will|would|can|could|please|thanks|thank|it's|it’s|it is|unboxing time)\b/i;
 
 const CARRIER_ONLY_RE = /^(ups|fedex|usps|dhl|ontrac|lasership|amazon logistics|amazon shipping|royal mail|canada post)$/i;
 
@@ -307,7 +312,7 @@ export function extractStatus(email: { subject: string; body: string; from: stri
     ? email.date
     : undefined;
 
-  if (NON_SHIPPING_SUBJECT_RE.test(subject) || NON_SHIPPING_SENDER_RE.test(from)) {
+  if (NON_SHIPPING_SUBJECT_RE.test(subject) || NON_SHIPPING_SENDER_RE.test(from) || UPTIME_ALERT_SUBJECT_RE.test(subject)) {
     return { trackingNumber: null, carrier: null, merchant: null, phrase: 'unknown' };
   }
 
